@@ -5,8 +5,6 @@ import {mountPhotoHotspots} from './photo-layout.js';
 import './photo-scene.css';
 import {connectDialogue,screenPoint} from './dialogue-presentation.js';
 import {mountCampaign} from './campaign.js';
-import {mountLocalStorage} from './local-storage.js';
-import {mountGuestStorage,downloadBackup} from './guest-storage.js';
 import {answeredQuestions,mountQuestionReview} from './question-review.js';
 import {followUpDialogue} from './follow-up.js';
 import './style.css';
@@ -14,13 +12,11 @@ import {errorReason,doctorReply,patientSpeech,failureStory} from './decision-fee
 import {CASE,nodes,surgery,evidence,phaseTitle,unlockedEvidence} from './case-data.js';
 import {GameState} from './game-state.js';
 import {createFallbackScene} from './fallback-scene.js';
-import {CloudSave} from './cloud-save.js';
 const roomAssets=new URL(import.meta.env.BASE_URL+'images/backgrounds/',document.baseURI).href;
 const $=s=>document.querySelector(s),key='surgispace-v3-save'+(globalThis.SURGISPACE_PLAYER_ID?':'+encodeURIComponent(globalThis.SURGISPACE_PLAYER_ID):'');let game=new GameState(),world,selected=null,started=false,showHints=false,paused=false,sound=false,lastFocus=null;
 let campaign=null;
-let storageTransition=false;
-const cloudRequired=import.meta.env.VITE_CLOUD_REQUIRED==='true';
-const cloud=new CloudSave({required:cloudRequired,onChange:updateCloudStatus});
+const cloudRequired=false;
+
 let kidneyCleanup=null,kidneyAbort=null;
 let interaction='question',flowEpoch=0,endingTimer,speechNode=null,reportDialogIndex=null;
 const icons={book:'▤',check:'✓',arrow:'↗',pause:'Ⅱ'};
@@ -53,15 +49,11 @@ function render(){
  $('#evidence-links').innerHTML=unlockedEvidence(game.index).filter(e=>!['labs','ct'].includes(e.id)).map(e=>`<button data-evidence="${e.id}"><span>▤</span>${e.title}<i>↗</i></button>`).join('');
  $('#pause').textContent=paused?'▶':'Ⅱ';$('#pause').setAttribute('aria-label',paused?'继续':'暂停');
 }
-function save({checkpointOnly=false}={}){if(storageTransition)return;const snapshot=game.snapshot();campaign?.saveRenal(snapshot);if(cloudRequired){const previous=cloud.latest;if(previous){const a={...snapshot},b={...previous};if(checkpointOnly){delete a.elapsed;delete b.elapsed;}if(JSON.stringify(a)===JSON.stringify(b))return;}cloud.enqueue(snapshot);return;}try{localStorage.setItem(key,JSON.stringify(snapshot));}catch{$('#feedback').textContent='浏览器未允许存档，本局仍可继续。';$('#sync-banner').hidden=false;$('#sync-message').textContent='浏览器未能保存进度，请打开存档管理导出备份。';for(const id of ['sync-retry','sync-remote','sync-login','sync-export'])$('#'+id).hidden=true;}}
-function readSave(){try{const s=cloudRequired?cloud.latest:JSON.parse(localStorage.getItem(key));if(s){new GameState(s);return s;}}catch{}return null;}
-function updateCloudStatus(){if(!$('#sync-banner'))return;if($('#start-full')&&world)$('#start-full').disabled=cloudRequired&&(!cloud.user||cloud.blocked||!['synced','saving'].includes(cloud.status));$('#sync-banner').hidden=!cloudRequired;$('#sync-message').textContent=(cloud.development?'本机模拟账号 · ':'')+(cloud.message||'正在连接云端…');$('#sync-banner').dataset.state=cloud.status;$('#sync-retry').hidden=!['offline','error'].includes(cloud.status);$('#sync-remote').hidden=cloud.status!=='conflict';$('#sync-login').hidden=!['auth','error'].includes(cloud.status);let backup=false;try{backup=!!localStorage.getItem(cloud.cacheKey+':conflict-backup');}catch{}$('#sync-export').hidden=!cloud.user||!backup&&!['conflict','offline','auth'].includes(cloud.status);$('#account').hidden=cloudRequired&&!cloud.user;$('#account').textContent=!cloudRequired||cloud.user?.kind==='guest'?'存档管理':cloud.user?.email||'';$('#sync-login').textContent=cloud.user?.kind==='guest'?'重新连接':'重新登录';if(['auth','conflict'].includes(cloud.status)&&started){paused=true;game.paused=true;world?.setPaused(true);render();}}
-async function retryCloud(){if(!world){location.reload();return;}try{await cloud.retry();if(!world)location.reload();else if(!cloud.blocked&&world.isFallback)upgradeGraphics();}catch(e){$('#sync-message').textContent='连接失败，请稍后重试。';}}
-$('#sync-retry').onclick=retryCloud;
-$('#sync-export').onclick=()=>{try{const raw=localStorage.getItem(cloud.cacheKey+(cloud.status==='synced'?':conflict-backup':''));const snapshot=JSON.parse(raw)?.snapshot;if(!snapshot)return;const url=URL.createObjectURL(new Blob([JSON.stringify({format:'surgispace-save',snapshot},null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='SurgiSpace-local-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch{}};
-$('#sync-login').onclick=()=>location.reload();
-$('#sync-remote').onclick=()=>{openDialog('<h2>读取云端进度？</h2><p>将切换到另一设备最后成功保存的进度。本机未同步记录会保留为备份。</p><button id="load-remote-confirm" class="primary">读取云端并继续</button>');$('#load-remote-confirm').onclick=async()=>{try{const epoch=flowEpoch;const snapshot=await cloud.useRemote();if(epoch!==flowEpoch||snapshot===undefined)return;closeDialog();if(snapshot)start(snapshot.mode,snapshot);else mainMenu();}catch{$('#dialog-content').insertAdjacentHTML('beforeend','<p>读取失败，请关闭后重试。</p>');}};};
-$('#account').onclick=()=>{if(started)save();if(!cloudRequired){openDialog('<div id="local-storage"></div>');mountLocalStorage($('#local-storage'),{read:()=>started?game.snapshot():readSave(),restore:async snapshot=>{storageTransition=true;try{localStorage.setItem(key,JSON.stringify(snapshot));location.reload();}catch(e){storageTransition=false;throw Error('浏览器未允许写入存档，请检查存储权限。');}}});return;}if(cloud.user?.kind==='guest'){openDialog('<div id="guest-storage"></div>');mountGuestStorage($('#guest-storage'),cloud,{refresh:updateCloudStatus,suspendSaves:value=>storageTransition=value});return;}openDialog('<h2>玩家账号</h2><p id="account-email"></p><p>进度与此邮箱账号绑定。完成题目后自动保存；换设备验证同一邮箱后，在主菜单选择“继续上次任务”。迁移到游客版前，请先导出进度文件。</p><button id="account-export" class="secondary">导出进度文件</button><button id="logout" class="secondary">保存并退出登录</button>');$('#account-email').textContent=cloud.user.email;$('#account-export').onclick=()=>{try{downloadBackup(cloud.latest);}catch(e){$('#account-email').textContent=e.message;}};$('#logout').onclick=async()=>{if(started)save();await cloud.flush();location.assign('/cdn-cgi/access/logout');};};
+// Keep only the running story in memory; no browser or server persistence.
+function save(){campaign?.saveRenal(game.snapshot());}
+function readSave(){return null;}
+function updateCloudStatus(){$('#sync-banner').hidden=true;$('#account').hidden=true;}
+$('#account').onclick=()=>{};
 function soundCue(ok=true){if(!sound)return;try{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain();osc.connect(gain);gain.connect(ctx.destination);osc.frequency.value=ok?620:180;gain.gain.setValueAtTime(.05,ctx.currentTime);gain.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+.2);osc.start();osc.stop(ctx.currentTime+.2);osc.onended=()=>ctx.close();}catch{}}
 async function answer(){
  if(!world||paused||interaction!=='question'||!selected||game.status!=='ready')return;
@@ -96,9 +88,9 @@ async function guidedRenalOperation(node){
 $('#advance-dialogue').onclick=executeSelection;
 $('#next-step').onclick=()=>{if(!started||paused||game.status!=='ready'||game.index>=10||!['speech','report-ready'].includes(interaction))return;interaction='question';consultView='patient';world?.lookConsultation('patient');render();};
 function start(mode,saved){
- if(!world||cloudRequired&&(!cloud.user||cloud.blocked||!['synced','saving'].includes(cloud.status)))return;
+ if(!world)return;
  if(saved?.status==='won'){mainMenu();return;}
- flowEpoch++;reportDialogIndex=null;clearInterval(endingTimer);speechNode=null;cloud.beginIntent();
+ flowEpoch++;reportDialogIndex=null;clearInterval(endingTimer);speechNode=null;
  if($('#dialog').open)closeDialog();world.reset();game=saved?new GameState(saved):new GameState();if(!saved)game.start(mode);
  started=true;paused=false;selected=null;showHints=false;interaction='question';consultView='patient';anatomy=false;
  world.setPaused(false);world.setStage(game.stage);world.setConsultation(game.index<10);world.lookConsultation('patient');world.view(game.node?.camera||'overview');
@@ -107,7 +99,7 @@ function start(mode,saved){
  if(['failed','diagnosisFailed','followup'].includes(game.status))showResult();
 }
 function resultButtons(win){
- $('#retry').onclick=()=>{if(win){start(game.mode);return;}speechNode=null;flowEpoch++;clearInterval(endingTimer);cloud.beginIntent();game.restart();world.reset();world.setPaused(false);world.setStage(game.stage);world.setConsultation(game.index<10);world.view(game.node.camera);anatomy=false;$('#anatomy-badge').hidden=true;$('#anatomy').classList.remove('active');selected=null;showHints=false;paused=false;interaction='question';$('#overlay').classList.remove('black-ending');$('#overlay').hidden=true;$('#feedback').textContent='已恢复起始状态，请重新核查。';render();save();};
+ $('#retry').onclick=()=>{if(win){start(game.mode);return;}speechNode=null;flowEpoch++;clearInterval(endingTimer);game.restart();world.reset();world.setPaused(false);world.setStage(game.stage);world.setConsultation(game.index<10);world.view(game.node.camera);anatomy=false;$('#anatomy-badge').hidden=true;$('#anatomy').classList.remove('active');selected=null;showHints=false;paused=false;interaction='question';$('#overlay').classList.remove('black-ending');$('#overlay').hidden=true;$('#feedback').textContent='已恢复起始状态，请重新核查。';render();save();};
  $('#result-menu').onclick=mainMenu;
 }
 function showResult(){
@@ -140,7 +132,7 @@ function showFollowup(){
 function mainMenu(){
  if(campaign?.active){campaign.menu();return;}
  flowEpoch++;clearInterval(endingTimer);if($('#dialog').open)closeDialog();started=false;paused=false;world?.setPaused(true);interaction='menu';
- $('#overlay').classList.remove('black-ending');$('#overlay').hidden=false;$('#overlay').innerHTML='<section class="welcome"><div class="eyebrow">MAIN MENU</div><h2>主菜单</h2><p>'+ (readSave()?.status==='won'?'上次存档已通关。可开始新问诊或直接挑战手术。':'请选择继续任务或开始新局。')+'</p><button id="open-main-menu" class="primary">选择游戏模式 →</button></section>';
+ $('#overlay').classList.remove('black-ending');$('#overlay').hidden=false;$('#overlay').innerHTML='<section class="welcome"><div class="eyebrow">MAIN MENU</div><h2>主菜单</h2><p>'+ '开始新的游戏。'+'</p><button id="open-main-menu" class="primary">选择游戏模式 →</button></section>';
  // Reuse all existing mode, import and export controls inside the actual menu.
  interaction='menu-building';menu(true);interaction='menu';const content=$('#dialog-content');$('#overlay .welcome').innerHTML=content.innerHTML;closeDialog();content.innerHTML='';wireMenu();world?.setPaused(true);
 }
@@ -173,17 +165,15 @@ let anatomy=false,labels=true;$('#anatomy').onclick=async()=>{
  anatomy=!anatomy;world.setAnatomy(anatomy);$('#anatomy-badge').hidden=!anatomy;$('#anatomy').classList.toggle('active',anatomy);if(anatomy)world.view('kidney');else world.view(game.node?.camera||'overview');
 };$('#labels').onclick=()=>{labels=!labels;world?.setLabels(labels);$('#labels span').textContent=labels?'开':'关';};
 $('#pause').onclick=()=>{if(!started||$('#dialog').open||!$('#overlay').hidden)return;paused=!paused;game.paused=paused;world?.setPaused(paused);$('#scene-status').textContent=paused?'已暂停 · 点击继续恢复任务':'鼠标拖动观察 · 滚轮缩放';render();};
-function menu(forResult=false){if(!$('#overlay').hidden&&interaction==='menu')return;if(cloudRequired&&(!cloud.user||cloud.blocked||!['synced','saving'].includes(cloud.status))&&forResult!==true){updateCloudStatus();return;}const saved=readSave();openDialog('<div class="eyebrow">MAIN MENU</div><h2>主菜单</h2><button id="menu-full" class="primary">开始问诊</button><button id="continue" class="secondary" '+(saved&&saved.status!=='won'?'':'disabled')+'>继续上次任务</button>'+(saved?.status==='won'?'<p class="muted">上次存档已通关，请选择“开始问诊”开启新局。</p>':''));wireMenu();}
-function wireMenu(){$('#menu-full').onclick=()=>{if(readSave()&&!confirm('开始新问诊将替换当前进度，请先备份需要保留的存档。是否继续？'))return;closeDialog();start('full');};$('#continue').onclick=()=>{const s=readSave();if(s){closeDialog();start(s.mode,s);}};}
+function menu(){if(!$('#overlay').hidden&&interaction==='menu')return;openDialog('<div class="eyebrow">MAIN MENU</div><h2>主菜单</h2><button id="menu-full" class="primary">开始问诊</button><p>本局不保存进度。</p>');wireMenu();}
+function wireMenu(){$('#menu-full').onclick=()=>{closeDialog();start('full');};}
 $('#menu').onclick=menu;$('.brand').onclick=e=>{e.preventDefault();menu();};
 $('#help').onclick=()=>{openDialog('<div class="eyebrow">HOW TO PLAY</div><h2>观察，再作出选择。</h2><p>拖动鼠标观察患者，滚轮缩放。选择一个答案后，点击“确认并执行”，阅读医生回复后点击“继续”。正确选择会播放操作效果，错误会结束当前任务。</p><p>数字键 1–4 选择答案，Enter 确认，Esc 暂停。病例资料和线索可反复查看。解剖示意仅供观察，不改变手术进度。</p><p>本版本以预制动作与局部网格变形表现操作，不支持任意位置自由切割。解剖来源可在制作说明中查看。</p><button id="sound-toggle" class="secondary">声音：'+(sound?'开':'关')+'</button>');$('#sound-toggle').onclick=()=>{sound=!sound;$('#sound-toggle').textContent='声音：'+(sound?'开':'关');};};
 $('#credits').onclick=()=>openDialog(`<div class="eyebrow">SOURCES & PRODUCTION</div><h2>参考解剖与原创表现</h2><article><h3>BodyParts3D / DBCLS</h3><p>完整体表及932个参考结构，CC BY 4.0。坐标转换为卧姿、局部术区重建、材质调整。参考模型不是本病例患者的扫描。手术躯体保留原始解剖几何，外观采用Lux3D材质；问诊使用独立Lux3D坐姿角色。</p><a href="https://dbarchive.biosciencedbc.jp/en/bodyparts3d/lic.html" target="_blank" rel="noreferrer">官方来源与许可 ↗</a></article><article><h3>Human Reference Atlas / HuBMAP</h3><p>Kristen Browne、Heidi Schlehlein：男性右肾 v1.2 与右侧输尿管 v1.1，CC BY 4.0。早期版本使用的参考资源，保留文件及许可记录；当前主线右肾已替换为Lux3D模型。</p><a href="https://doi.org/10.48539/HBM272.ZVPQ.979" target="_blank" rel="noreferrer">模型 DOI ↗</a></article><article><h3>Aholo Lux3D 与人工加工</h3><p>主线使用Lux3D组织遮挡、完整右肾及学习剖面模型，肾门近景复用完整模型；肾上腺分离后独立保留；肾门动静脉与输尿管按BodyParts3D坐标接入。问诊为较精细头部与低面数身体组合，手术铺巾由Lux3D外观贴合到基准体表。复用既有手术床与器械，生成及加工记录随源码提供。切口、动画与交互为本项目制作。</p></article><article><h3>制作状态</h3><p>可玩的第一关制作原型。不能视为临床培训或完整手术仿真。</p><p>${world?JSON.stringify(world.info):'模型加载中'}</p></article>`);
 $('.dialog-close').onclick=closeDialog;$('#dialog').addEventListener('cancel',e=>{e.preventDefault();closeDialog();});
 $('#start-full').onclick=()=>{const saved=readSave();if(saved?.status==='won')mainMenu();else if(saved)start(saved.mode,saved);else start('full');};
 document.addEventListener('keydown',e=>{if(document.body.classList.contains('campaign-active')||document.querySelector('.campaign-dialog[open]'))return;if($('#dialog').open||!$('#overlay').hidden)return;if(e.code==='Escape'){if(consultView==='computer'){e.preventDefault();closeComputer();}else $('#pause').click();return;}if(['Digit1','Digit2','Digit3','Digit4'].includes(e.code)){document.querySelectorAll('.option')[Number(e.code.slice(-1))-1]?.click();}if(e.code==='Enter'&&e.target===document.body)answer();});
-setInterval(()=>{if(started&&!paused&&!document.hidden&&!$('#dialog').open&&!document.querySelector('.campaign-dialog[open]')&&$('#overlay').hidden&&game.status!=='won')game.elapsed++;},1000);window.addEventListener('beforeunload',()=>{if(started)save({checkpointOnly:true});});
-setInterval(()=>{if(started&&!paused&&!document.hidden&&game.status==='ready')save();},30000);
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&started)save({checkpointOnly:true});});
+setInterval(()=>{if(started&&!paused&&!document.hidden&&!$('#dialog').open&&!document.querySelector('.campaign-dialog[open]')&&$('#overlay').hidden&&game.status!=='won')game.elapsed++;},1000);
 
 let recordTab='history',consultView='patient';
 function examinationAt(index){
@@ -231,8 +221,8 @@ async function upgradeGraphics(){
 }
 $('#retry-graphics').onclick=upgradeGraphics;matchMedia('(max-width:800px)').addEventListener?.('change',()=>render());
 world=createFallbackScene($('#scene'),text=>$('#scene-status').textContent=text);$('.viewport').dataset.graphics='lightweight';$('#loading').hidden=true;render();$('#start-full').disabled=true;
-window.surgispace={get state(){return game.snapshot();},get scene(){return world.snapshot();},get assets(){return world.info;},get cloud(){return {mode:cloud.mode,status:cloud.status,revision:cloud.revision};}};
-try{if(cloudRequired){$('#load-text').textContent='正在连接存档并读取进度…';await cloud.bootstrap();updateCloudStatus();if(readSave())$('#start-full').innerHTML=readSave().status==='won'?'存档已通关 · 选择新挑战 <span>→</span>':'继续上次任务 <span>→</span>';}if(!cloudRequired){updateCloudStatus();if(readSave())$('#start-full').innerHTML=readSave().status==='won'?'存档已通关 · 选择新挑战 <span>→</span>':'继续上次任务 <span>→</span>';}$('#start-full').disabled=cloudRequired&&cloud.blocked;$('#scene-status').textContent='拖动观察 · 触屏可单指旋转、双指缩放';if((!cloudRequired||!cloud.blocked)&&readSave()&&!localStorage.getItem('surgispace-v4-campaign'))upgradeGraphics();}catch(e){graphicsMessage('暂时无法读取游戏进度，请重试同步。');$('#scene-status').textContent='请先恢复存档连接。';}
+window.surgispace={get state(){return game.snapshot();},get scene(){return world.snapshot();},get assets(){return world.info;},get cloud(){return {mode:'session',status:'disabled'};}};
+updateCloudStatus();$('#start-full').disabled=false;$('#scene-status').textContent='拖动观察 · 触屏可单指旋转、双指缩放';
 
 function placePatientDialogue(){
  const points=world?.renalHotspots?.()||[],host=$('#renal-hotspots');host.hidden=!started||paused||$('#dialog').open||game.status!=='ready'||game.index<13||game.index>17||!points.length;

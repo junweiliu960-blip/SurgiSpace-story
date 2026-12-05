@@ -1,0 +1,9 @@
+{
+  "name": "surgispace-story",
+  "compatibility_date": "2026-12-05",
+  "workers_dev": true,
+  "account_id": "b9295afdcde27057e7ba8216bcb5ff6c",
+  "assets": {
+    "directory": "dist/static"
+  }
+}
